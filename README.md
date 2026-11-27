@@ -3,7 +3,7 @@
 Interactive pieces inspired by real-world things — paper mechanisms, old devices, everyday objects — rebuilt for the web.
 Every piece is a single file with no dependencies. Preview it, copy it, use it.
 
-Designed and built by [Saikiran Rudra](https://github.com/Saikiran9252).
+Designed and built by [Saikiran](https://github.com/Saikiran9252).
 
 ## Objects
 
