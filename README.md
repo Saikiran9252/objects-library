@@ -1,7 +1,7 @@
 # Objects
 
 Interactive pieces inspired by real-world things — paper mechanisms, old devices, everyday objects — rebuilt for the web.
-Every piece is a single file with no dependencies. Preview it, copy it, use it.
+Most pieces are a single file with no dependencies; some 3D ones use Three.js. Preview it, copy it, use it.
 
 Designed and built by [Saikiran](https://github.com/Saikiran9252).
 
