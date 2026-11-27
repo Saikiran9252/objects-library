@@ -1,0 +1,702 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Thrust Lamp</title>
+<style>
+  html,body{margin:0;height:100%;background:#6f5c55;overflow:hidden}
+  canvas{display:block;width:100vw;height:100vh;touch-action:none;outline:none;-webkit-tap-highlight-color:transparent}
+  .ui{font:500 12px/1.4 ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;letter-spacing:.03em}
+  .hint{position:fixed;left:50%;bottom:26px;transform:translateX(-50%);color:rgba(255,236,222,.7);
+    white-space:nowrap;transition:opacity 1s ease;pointer-events:none;text-shadow:0 1px 8px rgba(0,0,0,.35)}
+  .hint b{color:#fff3e8;font-weight:600}
+  .dock{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);display:flex;align-items:center;gap:6px;
+    padding:6px 10px;border-radius:999px;background:rgba(32,24,21,.5);
+    box-shadow:inset 0 0 0 1px rgba(255,235,210,.1),0 10px 30px rgba(0,0,0,.25);
+    backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px)}
+  .grp{display:flex;align-items:center}
+  .lbl{color:rgba(255,232,214,.6);padding:0 6px 0 4px}
+  .sep{width:1px;height:20px;background:rgba(255,235,210,.15);margin:0 6px}
+  .sw{width:36px;height:36px;border:0;padding:0;background:none;cursor:pointer;display:grid;place-items:center;border-radius:50%}
+  .sw i{width:16px;height:16px;border-radius:50%;display:block;transition:transform .2s ease,box-shadow .2s ease;box-shadow:0 0 0 1px rgba(255,255,255,.15)}
+  .sw:hover i{transform:scale(1.15)}
+  .sw[aria-pressed=true] i{box-shadow:0 0 0 2px rgba(32,24,21,.9),0 0 0 3.5px rgba(255,235,210,.8)}
+  .sw:focus-visible{outline:2px solid rgba(255,226,190,.8);outline-offset:-4px}
+  .load{position:fixed;inset:0;display:grid;place-items:center;color:rgba(255,236,222,.6);transition:opacity .6s;pointer-events:none}
+  @media (max-width:560px){.hint{bottom:78px;font-size:11px;white-space:normal;width:86vw;text-align:center}.lbl{display:none}.sw{width:32px;height:32px}}
+</style>
+</head>
+<body>
+<canvas id="c" tabindex="0" role="slider" aria-label="Lamp throttle. Arrow keys to change brightness, Space to cut off or restore"
+        aria-valuemin="0" aria-valuemax="100" aria-valuenow="65"></canvas>
+<div class="load ui" id="load">Warming up the filaments…</div>
+<div class="hint ui" id="hint">Push the <b>throttle</b> to brighten · pull it past IDLE to cut off · press a <b>colour</b> key · brush the <b>strands</b></div>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+} }
+</script>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const GLOW = 1, glowLayer = new THREE.Layers(); glowLayer.set(GLOW);
+const lerp = (a, b, t) => a + (b - a) * t;
+const hint = document.getElementById('hint');
+
+/* ---------- options ---------- */
+const LIGHTS = {
+  warm:     { name: 'Warm',     lo: [255, 112, 30],  hi: [255, 214, 160] },
+  daylight: { name: 'Daylight', lo: [150, 185, 255], hi: [236, 243, 255] },
+  rose:     { name: 'Rose',     lo: [255, 72, 108],  hi: [255, 206, 214] },
+  sea:      { name: 'Sea',      lo: [0, 178, 188],   hi: [196, 252, 246] },
+  violet:   { name: 'Violet',   lo: [118, 80, 255],  hi: [222, 208, 255] },
+};
+const FIN = {
+  titanium:  { name: 'Titanium',  steel: 0xe2dfda, rough: 0.34, metal: 1,    css: 'linear-gradient(135deg,#f2efea,#b9b4ad 50%,#7d7974)' },
+  graphite:  { name: 'Graphite',  steel: 0x4d4b48, rough: 0.4,  metal: 1,    css: 'linear-gradient(135deg,#9a9894,#55534f 50%,#252422)' },
+  champagne: { name: 'Champagne', steel: 0xd8bd8e, rough: 0.3,  metal: 1,    css: 'linear-gradient(135deg,#f6e6c4,#d1b183 50%,#8d7048)' },
+  porcelain: { name: 'Porcelain', steel: 0xf1eee8, rough: 0.55, metal: 0.05, css: 'linear-gradient(135deg,#ffffff,#ece8e1 50%,#c4bfb7)' },
+};
+const S = { on: true, b: 0.65, lvl: 0.65, T: 1.4, levA: 0, levV: 0, tog: 1, togV: 0, time: 0, light: 'warm', finish: 'titanium' };
+const PAL = { lo: [...LIGHTS.warm.lo], hi: [...LIGHTS.warm.hi] };
+const lightRGB = l => { const t = 0.65 * Math.pow(clamp(l, 0, 1), 0.75); return PAL.lo.map((v, i) => lerp(v, PAL.hi[i], t)); };
+const css = c => `rgb(${c[0]},${c[1]},${c[2]})`;
+const toColor = rgb => new THREE.Color().setRGB(rgb[0] / 255, rgb[1] / 255, rgb[2] / 255, THREE.SRGBColorSpace);
+
+/* ---------- renderer / scene ---------- */
+const canvas = document.getElementById('c');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 0.85;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+const scene = new THREE.Scene();
+const BG = new THREE.Color(0x222120), BG_DARK = new THREE.Color(0x161615), BG_LIT = new THREE.Color(0x34312e);
+scene.background = BG;
+scene.fog = new THREE.Fog(BG.clone(), 20, 44);
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+
+const camera = new THREE.PerspectiveCamera(20, 1, 0.1, 90);
+camera.position.set(-3.3, 4.6, 13.6);
+const TARGET = new THREE.Vector3(0.2, 1.05, 0.0);
+
+/* ---------- textures ---------- */
+function canvasTex(w, h, fn, repeat) {
+  const c = document.createElement('canvas'); c.width = w; c.height = h; fn(c.getContext('2d'), w, h);
+  const t = new THREE.CanvasTexture(c);
+  if (repeat) { t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(repeat[0], repeat[1]); }
+  return t;
+}
+const brushedRough = canvasTex(512, 64, (g, w, h) => {      // fine linear grain for brushed steel
+  g.fillStyle = '#8a8a8a'; g.fillRect(0, 0, w, h);
+  for (let i = 0; i < 1400; i++) { const v = 100 + Math.random() * 90 | 0; g.fillStyle = `rgba(${v},${v},${v},.6)`;
+    g.fillRect(Math.random() * w, Math.random() * h, 40 + Math.random() * 220, 1); }
+}, [2, 6]);
+const knurl = canvasTex(64, 64, (g, w, h) => {
+  g.fillStyle = '#777'; g.fillRect(0, 0, w, h); g.strokeStyle = '#222'; g.lineWidth = 2;
+  for (let i = -64; i < 128; i += 8) { g.beginPath(); g.moveTo(i, 0); g.lineTo(i + 64, 64); g.stroke(); g.beginPath(); g.moveTo(i + 64, 0); g.lineTo(i, 64); g.stroke(); }
+}, [6, 2]);
+
+/* ---------- materials ---------- */
+const envMats = [];
+const M = o => { const m = new THREE.MeshPhysicalMaterial(o); envMats.push(m); return m; };
+const gun    = M({ color: 0x252321, metalness: 0.3, roughness: 0.6 });
+const gunDk  = M({ color: 0x34322f, metalness: 0.7,  roughness: 0.45 });
+const plateM = M({ color: 0x1c1b1a, metalness: 0.4, roughness: 0.45, clearcoat: 0.3, clearcoatRoughness: 0.3 });
+const steel  = M({ color: 0x1e1d1c, metalness: 0.35, roughness: 0.55, clearcoat: 0.15, clearcoatRoughness: 0.6 });   // matte black powder coat
+const chrome = M({ color: 0x6e6964, metalness: 1, roughness: 0.28 });   // satin black-nickel
+const brass  = M({ color: 0xd2a35b, metalness: 1, roughness: 0.28 });
+const grip   = M({ color: 0x1a1918, metalness: 0.5, roughness: 0.5, bumpMap: knurl, bumpScale: 0.6 });
+const slotM  = new THREE.MeshStandardMaterial({ color: 0x050505, roughness: 1 });
+
+const shadowAll = o => o.traverse(m => { if (m.isMesh) { m.castShadow = true; m.receiveShadow = true; } });
+const mesh = (geo, mat, x = 0, y = 0, z = 0) => { const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); return m; };
+
+/* ---------- geometry helpers ---------- */
+function rrShape(x0, y0, x1, y1, r) {            // r = [bl, br, tr, tl], shape space
+  const s = new THREE.Shape();
+  s.moveTo(x0 + r[0], y0); s.lineTo(x1 - r[1], y0); s.absarc(x1 - r[1], y0 + r[1], r[1], -Math.PI / 2, 0);
+  s.lineTo(x1, y1 - r[2]); s.absarc(x1 - r[2], y1 - r[2], r[2], 0, Math.PI / 2);
+  s.lineTo(x0 + r[3], y1); s.absarc(x0 + r[3], y1 - r[3], r[3], Math.PI / 2, Math.PI);
+  s.lineTo(x0, y0 + r[0]); s.absarc(x0 + r[0], y0 + r[0], r[0], Math.PI, Math.PI * 1.5);
+  return s;
+}
+// extrude a footprint (world x, world z) upward from y0 by h
+function slab(shape, y0, h, bevel = 0.015) {
+  const g = new THREE.ExtrudeGeometry(shape, { depth: h - bevel * 2, bevelEnabled: true, bevelThickness: bevel, bevelSize: bevel, bevelSegments: 5, curveSegments: 48 });
+  g.rotateX(-Math.PI / 2); g.translate(0, y0 + bevel, 0);
+  return g;
+}
+const foot = (x0, z0, x1, z1, r) => rrShape(x0, -z1, x1, -z0, r);   // world footprint -> shape (shape y = -world z); r[0] = front-left
+
+const lamp = new THREE.Group(); scene.add(lamp);
+
+/* floor */
+const roomMats = [];
+const PLINTH_H = 2.4;
+const floor = mesh(new THREE.PlaneGeometry(60, 60), new THREE.MeshStandardMaterial({ color: 0x1c1b1a, roughness: 0.95 }), 0, -PLINTH_H, 0); roomMats.push(floor.material);
+floor.rotation.x = -Math.PI / 2; floor.receiveShadow = true; scene.add(floor);
+const wall = mesh(new THREE.PlaneGeometry(40, 20), new THREE.MeshStandardMaterial({ color: 0x55514c, roughness: 1 }), 0, 7, -3.4); roomMats.push(wall.material);
+wall.receiveShadow = true; scene.add(wall);
+// stone plinth the lamp stands on (like a product shot)
+const stoneTex = canvasTex(512, 512, (g, w, h) => { g.fillStyle = '#8a8a8a'; g.fillRect(0, 0, w, h);
+  for (let i = 0; i < 9000; i++) { const v = 110 + Math.random() * 50 | 0; g.fillStyle = `rgba(${v},${v},${v},.35)`; g.fillRect(Math.random() * w, Math.random() * h, 1.5, 1.5); } }, [3, 3]);
+const stoneM = new THREE.MeshStandardMaterial({ color: 0x3d3a37, roughness: 0.9, roughnessMap: stoneTex, bumpMap: stoneTex, bumpScale: 0.25 }); roomMats.push(stoneM);
+const plinth = mesh(new RoundedBoxGeometry(4.3, PLINTH_H, 3.2, 4, 0.025), stoneM, 0.18, -PLINTH_H / 2, 0.08);
+plinth.receiveShadow = true; plinth.castShadow = true; scene.add(plinth);
+
+/* base plate: a soft pebble */
+const pebble = new THREE.Shape();
+for (let i = 0; i <= 160; i++) {
+  const t = i / 160 * Math.PI * 2, c = Math.cos(t), s = Math.sin(t), n = 2.7;
+  const sx = Math.sign(c) * Math.pow(Math.abs(c), 2 / n), sy = Math.sign(s) * Math.pow(Math.abs(s), 2 / n);
+  const a = 1.62 + (c < 0 ? 0.08 : 0), b = 1.08 + (s < 0 ? 0.12 : 0);   // fuller front-left
+  const x = 0.2 + sx * a, y = -0.12 + sy * b;
+  i ? pebble.lineTo(x, y) : pebble.moveTo(x, y);
+}
+const plate = mesh(slab(pebble, 0, 0.065, 0.02), plateM); lamp.add(plate);
+
+/* catch-tray: a low lip that rises out of the plate on the open side, plus a leather inlay */
+const pebblePt = (t, k = 1) => {                       // same pebble as the plate, in world x/z
+  const c = Math.cos(t), s = Math.sin(t), n = 2.7;
+  const sx = Math.sign(c) * Math.pow(Math.abs(c), 2 / n), sy = Math.sign(s) * Math.pow(Math.abs(s), 2 / n);
+  const a = 1.62 + (c < 0 ? 0.08 : 0), b = 1.08 + (s < 0 ? 0.12 : 0);
+  return { x: 0.2 + sx * a * k, z: 0.12 - sy * b * k };
+};
+{
+  const T0 = 0.7 * Math.PI, T1 = 1.47 * Math.PI, N = 120, RING = 18, R = 0.042;
+  const pts = []; for (let i = 0; i <= N; i++) { const q = pebblePt(lerp(T0, T1, i / N), 0.945); pts.push(new THREE.Vector3(q.x, 0.068, q.z)); }
+  const curve = new THREE.CatmullRomCurve3(pts);
+  const geo = new THREE.TubeGeometry(curve, N, R, RING, false);
+  // taper the lip into the plate at both ends, and flatten it into a soft rail
+  const pos = geo.attributes.position, v = new THREE.Vector3(), c = new THREE.Vector3();
+  for (let i = 0; i <= N; i++) {
+    const u = i / N, taper = Math.pow(Math.sin(Math.PI * Math.min(1, Math.min(u, 1 - u) * 2.6 + 0) * 0.5 + 0.0001), 0.6);
+    curve.getPointAt(u, c);
+    for (let j = 0; j <= RING; j++) {
+      const k = i * (RING + 1) + j; v.fromBufferAttribute(pos, k).sub(c);
+      v.x *= 0.55; v.z *= 0.55; v.y *= 1.25;          // slimmer than tall
+      v.y = Math.max(v.y, -0.012);                     // sits on the plate
+      v.multiplyScalar(taper); v.add(c); pos.setXYZ(k, v.x, v.y, v.z);
+    }
+  }
+  geo.computeVertexNormals();
+  const lip = mesh(geo, plateM); lamp.add(lip);
+}
+const grain = canvasTex(256, 256, (g, w, h) => {      // fine leather grain for the bump map
+  g.fillStyle = '#808080'; g.fillRect(0, 0, w, h);
+  for (let i = 0; i < 5000; i++) { const v = 90 + Math.random() * 80 | 0; g.fillStyle = `rgba(${v},${v},${v},.55)`;
+    g.beginPath(); g.arc(Math.random() * w, Math.random() * h, 0.6 + Math.random() * 1.6, 0, Math.PI * 2); g.fill(); }
+}, [5, 5]);
+const leather = M({ color: 0x1d1c1b, roughness: 0.96, metalness: 0, sheen: 0.8, sheenRoughness: 0.75, sheenColor: 0x6a625c, bumpMap: grain, bumpScale: 0.15 });
+{
+  const sh = new THREE.Shape();
+  const cx = -0.5, cz = 0.42, a = 0.56, b = 0.46, n = 3.2;
+  for (let i = 0; i <= 96; i++) {
+    const t = i / 96 * Math.PI * 2, c = Math.cos(t), s = Math.sin(t);
+    const x = cx + Math.sign(c) * Math.pow(Math.abs(c), 2 / n) * a, y = -(cz + Math.sign(s) * Math.pow(Math.abs(s), 2 / n) * b);
+    i ? sh.lineTo(x, y) : sh.moveTo(x, y);
+  }
+}
+/* machined grip: fine concentric grooves turned into the plate, following its pebble shape */
+{
+  const X0 = -1.55, X1 = 1.95, Y0 = -1.45, Y1 = 1.12, SZ = 2048;      // plate bounds in shape space (shape y = -world z)
+  const px = x => (x - X0) / (X1 - X0) * SZ, py = y => (1 - (y - Y0) / (Y1 - Y0)) * SZ;
+  const ring = (g, k) => {
+    g.beginPath();
+    for (let i = 0; i <= 200; i++) {
+      const t = i / 200 * Math.PI * 2, c = Math.cos(t), s = Math.sin(t), n = 2.7;
+      const sx = Math.sign(c) * Math.pow(Math.abs(c), 2 / n), sy = Math.sign(s) * Math.pow(Math.abs(s), 2 / n);
+      const a = 1.62 + (c < 0 ? 0.08 : 0), b = 1.08 + (s < 0 ? 0.12 : 0);
+      const x = px(0.2 + sx * a * k), y = py(-0.12 + sy * b * k);
+      i ? g.lineTo(x, y) : g.moveTo(x, y);
+    }
+    g.closePath(); g.stroke();
+  };
+  const grooves = canvasTex(SZ, SZ, (g) => {
+    g.fillStyle = '#8c8c8c'; g.fillRect(0, 0, SZ, SZ);
+    // wider, softer grooves (no moire) only in the tray: they fade out toward the console
+    const fade = g.createLinearGradient(px(-0.15), 0, px(0.45), 0);
+    fade.addColorStop(0, 'rgba(70,70,70,1)'); fade.addColorStop(1, 'rgba(70,70,70,0)');
+    g.lineWidth = 7; g.strokeStyle = fade; g.filter = 'blur(1.5px)';
+    for (let k = 0.1; k <= 0.9; k += 0.03) ring(g, k);
+    g.filter = 'none';
+  });
+  grooves.repeat.set(1 / (X1 - X0), 1 / (Y1 - Y0)); grooves.offset.set(-X0 / (X1 - X0), -Y0 / (Y1 - Y0));
+  grooves.wrapS = grooves.wrapT = THREE.ClampToEdgeWrapping; grooves.anisotropy = 8;
+  const grooveM = M({ color: 0x3a3734, metalness: 0.8, roughness: 0.42, bumpMap: grooves, bumpScale: 0.7, roughnessMap: grooves, clearcoat: 0.25, clearcoatRoughness: 0.35 });
+  const inner = new THREE.Shape();
+  for (let i = 0; i <= 160; i++) {
+    const t = i / 160 * Math.PI * 2, c = Math.cos(t), s = Math.sin(t), n = 2.7, k = 0.915;
+    const sx = Math.sign(c) * Math.pow(Math.abs(c), 2 / n), sy = Math.sign(s) * Math.pow(Math.abs(s), 2 / n);
+    const a = 1.62 + (c < 0 ? 0.08 : 0), b = 1.08 + (s < 0 ? 0.12 : 0);
+    const x = 0.2 + sx * a * k, y = -0.12 + sy * b * k;
+    i ? inner.lineTo(x, y) : inner.moveTo(x, y);
+  }
+  const g = new THREE.ShapeGeometry(inner, 64); g.rotateX(-Math.PI / 2); g.translate(0, 0.0655, 0);
+  const field = mesh(g, grooveM); field.receiveShadow = true; lamp.add(field);
+}
+/* woven fabric cable leaving the back of the base */
+{
+  const weave = canvasTex(64, 64, (g, w, h) => { g.fillStyle = '#777'; g.fillRect(0, 0, w, h); g.strokeStyle = '#333'; g.lineWidth = 3;
+    for (let i = -64; i < 128; i += 10) { g.beginPath(); g.moveTo(i, 0); g.lineTo(i + 32, 64); g.stroke(); } }, [60, 1]);
+  const cableM = M({ color: 0x2c2a28, roughness: 0.85, bumpMap: weave, bumpScale: 0.5 });
+  const cc = new THREE.CatmullRomCurve3([[1.42, 0.13, -0.86], [1.6, 0.06, -1.1], [1.8, 0.022, -1.38], [1.95, 0.022, -1.48], [2.02, -0.06, -1.56], [2.05, -0.7, -1.6], [2.07, -2.38, -1.63]].map(p => new THREE.Vector3(...p)));
+  lamp.add(mesh(new THREE.TubeGeometry(cc, 80, 0.02, 12, false), cableM));
+}
+
+/* raised pad: body + brushed top */
+const PADF = foot(0.14, -0.08, 1.62, 0.9, [0.44, 0.12, 0.12, 0.12]);
+const padBody = mesh(slab(PADF, 0.06, 0.2, 0.014), gun); lamp.add(padBody);
+const padTop = mesh(slab(PADF, 0.255, 0.035, 0.008), steel); lamp.add(padTop);
+const PAD_TOP = 0.29;
+
+/* column */
+const COLX = 1.3, COLZ = -0.6;
+lamp.add(mesh(new RoundedBoxGeometry(0.62, 0.2, 0.62, 4, 0.05), gun, COLX, 0.155, COLZ));
+const column = mesh(new THREE.CylinderGeometry(0.13, 0.13, 2.36, 64), gun, COLX, 0.24 + 1.18, COLZ); lamp.add(column);
+lamp.add(mesh(new RoundedBoxGeometry(0.36, 0.5, 0.36, 5, 0.15), gun, COLX - 0.05, 2.36, COLZ));        // bracket
+lamp.add(mesh(new RoundedBoxGeometry(0.42, 0.32, 0.42, 5, 0.06), gunDk, COLX, 2.72, COLZ));           // top block
+const btn = mesh(new THREE.CylinderGeometry(0.055, 0.055, 0.05, 32), chrome, COLX + 0.03, 2.44, COLZ + 0.19);
+btn.rotation.x = Math.PI / 2; lamp.add(btn);
+
+/* head */
+const HEAD_Y = 2.5, ROWZ = -0.52;
+const head = mesh(new RoundedBoxGeometry(2.04, 0.08, 0.8, 5, 0.035), steel, 0.18, HEAD_Y, ROWZ); lamp.add(head);
+const glowStrip = mesh(new THREE.PlaneGeometry(1.5, 0.05), new THREE.MeshBasicMaterial({ color: 0xffaa66, toneMapped: false, transparent: true, opacity: 0.8 }));
+glowStrip.rotation.x = Math.PI / 2; glowStrip.position.set(0.0, HEAD_Y - 0.041, ROWZ); glowStrip.layers.enable(GLOW); lamp.add(glowStrip);
+
+/* strands */
+const LENS = [1.36, 1.52, 1.4, 1.64, 1.44, 1.57, 1.37, 1.25];
+const NPTS = 14, G = 9.5, SEGS = 44, RAD = 8, R_STRAND = 0.0115;
+const anchorX = i => -0.66 + i * 0.19, ANCHOR_Y = HEAD_Y - 0.085;
+const strands = LENS.map((len, i) => {
+  const s = { len, seg: len / (NPTS - 1), delay: [0, .14, .06, .2, .03, .17, .09, .23][i], pts: [] };
+  for (let k = 0; k < NPTS; k++) s.pts.push({ x: anchorX(i), y: ANCHOR_Y - k * s.seg, px: anchorX(i), py: ANCHOR_Y - k * s.seg });
+  s.mat = new THREE.MeshBasicMaterial({ vertexColors: true, toneMapped: false });
+  s.mesh = new THREE.Mesh(new THREE.BufferGeometry(), s.mat); s.mesh.layers.enable(GLOW); scene.add(s.mesh);
+  s.tip = mesh(new THREE.SphereGeometry(R_STRAND * 1.05, 16, 12), new THREE.MeshBasicMaterial({ toneMapped: false })); s.tip.layers.enable(GLOW); scene.add(s.tip);
+  const f = mesh(new THREE.CylinderGeometry(0.024, 0.02, 0.05, 24), brass, anchorX(i), HEAD_Y - 0.06, ROWZ); lamp.add(f);
+  return s;
+});
+
+/* throttle housing: two D plates with a gap the lever rides in */
+const HX = 0.64, HZ = 0.36, HR = 0.25, HRECT = 0.17;
+const dShape = new THREE.Shape();
+dShape.moveTo(-HR, 0); dShape.lineTo(HR, 0); dShape.lineTo(HR, HRECT); dShape.absarc(0, HRECT, HR, 0, Math.PI); dShape.lineTo(-HR, 0);
+const dGeo = new THREE.ExtrudeGeometry(dShape, { depth: 0.12, bevelEnabled: true, bevelThickness: 0.008, bevelSize: 0.008, bevelSegments: 4, curveSegments: 64 });
+const housing = new THREE.Group(); housing.position.set(HX, PAD_TOP, HZ); lamp.add(housing);
+const plateA = mesh(dGeo, steel, 0, 0, -0.163), plateB = mesh(dGeo, steel, 0, 0, 0.035);
+housing.add(plateA, plateB);
+housing.add(mesh(new THREE.BoxGeometry(0.48, 0.24, 0.074), slotM, 0, 0.12, 0));       // dark inside of the slot
+// printed scale on the front plate (canvas decal)
+const scaleCv = document.createElement('canvas'); scaleCv.width = 512; scaleCv.height = 440;
+const scaleTex = new THREE.CanvasTexture(scaleCv); scaleTex.colorSpace = THREE.SRGBColorSpace; scaleTex.anisotropy = 8;
+const scaleDecal = mesh(new THREE.PlaneGeometry(0.5, 0.43), new THREE.MeshBasicMaterial({ map: scaleTex, transparent: true, toneMapped: false }), 0, 0.215, 0.164);
+housing.add(scaleDecal);
+const litCv = document.createElement('canvas'); litCv.width = 512; litCv.height = 440;
+const litTex = new THREE.CanvasTexture(litCv); litTex.colorSpace = THREE.SRGBColorSpace; litTex.anisotropy = 8;
+const litDecal = mesh(new THREE.PlaneGeometry(0.5, 0.43), new THREE.MeshBasicMaterial({ map: litTex, transparent: true, toneMapped: false, depthWrite: false }), 0, 0.215, 0.1645);
+litDecal.layers.enable(GLOW); housing.add(litDecal);
+
+/* lever: flat shaft + T-bar with knurled grip */
+const LEV_A = 0.6, PIVOT_Y = 0.12, GATE = 0.14;   // lever travel: 0 = cutoff, GATE = idle, 1 = max
+const lever = new THREE.Group(); lever.position.set(0, PIVOT_Y, 0); housing.add(lever);
+lever.add(mesh(new RoundedBoxGeometry(0.075, 0.64, 0.055, 3, 0.016), gun, 0, 0.32, 0));
+const tbar = mesh(new THREE.CylinderGeometry(0.046, 0.046, 0.56, 32), gun, 0, 0.65, 0); tbar.rotation.x = Math.PI / 2; lever.add(tbar);
+const kn = mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.2, 40), grip, 0, 0.65, 0.15); kn.rotation.x = Math.PI / 2; lever.add(kn);
+[-0.282, 0.282].forEach(z => { const c = mesh(new THREE.CylinderGeometry(0.038, 0.046, 0.014, 32), chrome, 0, 0.65, z); c.rotation.x = Math.PI / 2; lever.add(c); });
+const leverHit = mesh(new THREE.BoxGeometry(0.2, 0.5, 0.66), new THREE.MeshBasicMaterial()); leverHit.position.set(0, 0.55, 0); leverHit.visible = false; lever.add(leverHit);
+
+/* colour keys: backlit cockpit buttons */
+const LKEYS = Object.keys(LIGHTS);
+const keyBtns = LKEYS.map((k, i) => {
+  const g = new THREE.Group(); g.position.set(1.0 + i * 0.11, PAD_TOP, 0.67); lamp.add(g);
+  g.add(mesh(new RoundedBoxGeometry(0.098, 0.03, 0.098, 2, 0.012), gunDk, 0, 0.012, 0));
+  const mid = LIGHTS[k].lo.map((v, j) => lerp(v, LIGHTS[k].hi[j], 0.45));
+  const mat = new THREE.MeshPhysicalMaterial({ color: 0x0c0b0a, emissive: toColor(mid), emissiveIntensity: 0.2, roughness: 0.18, clearcoat: 1, clearcoatRoughness: 0.08 });
+  const lens = mesh(new RoundedBoxGeometry(0.072, 0.03, 0.072, 3, 0.012), mat, 0, 0.032, 0);
+  lens.layers.enable(GLOW); g.add(lens);
+  return { k, g, lens, mat, y: 0.032 };
+});
+// engraved key labels
+const lblCv = document.createElement('canvas'); lblCv.width = 1024; lblCv.height = 80;
+(() => { const g = lblCv.getContext('2d'); g.font = '800 30px ui-sans-serif,system-ui,sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillStyle = 'rgba(28,25,22,.72)';
+  LKEYS.forEach((k, i) => g.fillText(LIGHTS[k].name.toUpperCase(), ((1.0 + i * 0.11) - 0.94) / 0.6 * 1024, 40)); })();
+const lblTex = new THREE.CanvasTexture(lblCv); lblTex.colorSpace = THREE.SRGBColorSpace; lblTex.anisotropy = 8;
+const keyLabels = mesh(new THREE.PlaneGeometry(0.6, 0.047), new THREE.MeshBasicMaterial({ map: lblTex, transparent: true }), 1.24, PAD_TOP + 0.002, 0.765);
+keyLabels.rotation.x = -Math.PI / 2; lamp.add(keyLabels);
+// panel seams + corner screws: the pad reads as a flight-deck panel
+const seamM = new THREE.MeshBasicMaterial({ color: 0x15130f });
+lamp.add(mesh(new THREE.BoxGeometry(0.006, 0.003, 0.92), seamM, 0.915, PAD_TOP + 0.001, 0.41));
+lamp.add(mesh(new THREE.BoxGeometry(0.69, 0.003, 0.006), seamM, 1.262, PAD_TOP + 0.001, 0.52));
+[[0.975, 0.02], [1.56, 0.02], [0.975, 0.84], [1.56, 0.84], [0.2, 0.84]].forEach(([x, z]) => {
+  const sc = mesh(new THREE.CylinderGeometry(0.014, 0.014, 0.008, 20), chrome, x, PAD_TOP + 0.003, z); lamp.add(sc);
+});
+
+/* readout on the pad's front edge */
+// digital display: a small tilted console on the pad
+const scrCv = document.createElement('canvas'); scrCv.width = 512; scrCv.height = 224;
+const scrTex = new THREE.CanvasTexture(scrCv); scrTex.colorSpace = THREE.SRGBColorSpace; scrTex.anisotropy = 8;
+const consoleG = new THREE.Group(); consoleG.position.set(1.24, PAD_TOP + 0.06, 0.17); consoleG.rotation.x = 0.42; lamp.add(consoleG);
+consoleG.add(mesh(new RoundedBoxGeometry(0.62, 0.1, 0.32, 3, 0.03), gunDk, 0, 0, 0));
+const screen = mesh(new THREE.PlaneGeometry(0.56, 0.245), new THREE.MeshBasicMaterial({ map: scrTex, toneMapped: false }), 0, 0.0515, 0);
+screen.rotation.x = -Math.PI / 2; consoleG.add(screen);
+
+shadowAll(lamp);
+[leverHit, scaleDecal, litDecal, screen, keyLabels, glowStrip].forEach(m => { m.castShadow = false; m.receiveShadow = false; });
+
+/* ---------- lights ---------- */
+const hemi = new THREE.HemisphereLight(0xfff4ec, 0x2a2522, 0.45); scene.add(hemi);
+const key = new THREE.DirectionalLight(0xfff0e4, 1.6);
+key.position.set(-3.5, 6.5, 4.5); key.target.position.set(0.3, 0.8, 0); scene.add(key, key.target);
+key.castShadow = true; key.shadow.mapSize.set(2048, 2048);
+Object.assign(key.shadow.camera, { left: -3.5, right: 3.5, top: 3.4, bottom: -3, near: 1, far: 18 });
+key.shadow.radius = 6; key.shadow.bias = -0.0004; key.shadow.normalBias = 0.02;
+const rim = new THREE.DirectionalLight(0xffe2d2, 0.9); rim.position.set(4, 3.5, -3.5); scene.add(rim);
+// late-afternoon window light falling across the wall: soft slanted panes (a painted gobo)
+const blinds = canvasTex(1024, 768, (g, w, h) => {
+  g.clearRect(0, 0, w, h);
+  g.setTransform(1, 0, -0.32, 1, 160, 0);                     // the sun comes in at an angle
+  g.filter = 'blur(14px)';
+  for (let i = 0; i < 4; i++) {
+    const x = 140 + i * 175, grd = g.createLinearGradient(0, 60, 0, 700);
+    grd.addColorStop(0, 'rgba(255,255,255,0)'); grd.addColorStop(0.25, 'rgba(255,255,255,.95)');
+    grd.addColorStop(0.8, 'rgba(255,255,255,.8)'); grd.addColorStop(1, 'rgba(255,255,255,0)');
+    g.fillStyle = grd; g.fillRect(x, 60, 118, 640);
+  }
+  g.setTransform(1, 0, 0, 1, 0, 0); g.filter = 'none';
+});
+blinds.colorSpace = THREE.SRGBColorSpace;
+const windowLight = mesh(new THREE.PlaneGeometry(8.5, 6.4), new THREE.MeshBasicMaterial({ map: blinds, color: 0xffd9b0, transparent: true, opacity: 0.16, blending: THREE.AdditiveBlending, depthWrite: false }), 3.0, 3.25, -3.38);
+scene.add(windowLight);
+const strandLights = [-0.5, 0.05, 0.6].map(x => { const l = new THREE.PointLight(0xffaa55, 0, 0, 2); l.position.set(x, 1.75, ROWZ + 0.05); scene.add(l); return l; });
+const pool = new THREE.PointLight(0xffaa55, 0, 0, 2); pool.position.set(-0.2, 0.95, ROWZ + 0.05); scene.add(pool);
+const wallGlow = new THREE.PointLight(0xffaa55, 0, 0, 2); wallGlow.position.set(0.0, 1.8, ROWZ - 0.5); scene.add(wallGlow);
+
+/* ---------- post ---------- */
+// selective bloom: only things on the GLOW layer bloom; metal stays crisp
+const bloomComposer = new EffectComposer(renderer);
+bloomComposer.renderToScreen = false;
+bloomComposer.addPass(new RenderPass(scene, camera));
+const bloom = new UnrealBloomPass(new THREE.Vector2(256, 256), 0.6, 0.38, 0.12);
+bloomComposer.addPass(bloom);
+const mixPass = new ShaderPass(new THREE.ShaderMaterial({
+  uniforms: { baseTexture: { value: null }, bloomTexture: { value: bloomComposer.renderTarget2.texture } },
+  vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
+  fragmentShader: 'uniform sampler2D baseTexture; uniform sampler2D bloomTexture; varying vec2 vUv; void main(){ gl_FragColor = texture2D(baseTexture, vUv) + texture2D(bloomTexture, vUv); }'
+}), 'baseTexture');
+mixPass.needsSwap = true;
+const composer = new EffectComposer(renderer);
+composer.addPass(new RenderPass(scene, camera));
+composer.addPass(mixPass);
+composer.addPass(new OutputPass());
+const BLACK = new THREE.MeshBasicMaterial({ color: 0x000000 }), stash = new Map();
+function renderFrame() {
+  const bg = scene.background, fog = scene.fog;
+  scene.background = null; scene.fog = null;
+  scene.traverse(o => { if (o.isMesh && !glowLayer.test(o.layers)) { stash.set(o, o.material); o.material = BLACK; } });
+  bloomComposer.render();
+  stash.forEach((m, o) => { o.material = m; }); stash.clear();
+  scene.background = bg; scene.fog = fog;
+  composer.render();
+}
+
+function resize() {
+  const w = innerWidth, h = innerHeight;
+  renderer.setSize(w, h, false); composer.setSize(w, h); bloomComposer.setSize(w, h);
+  camera.aspect = w / h;
+  camera.fov = w / h < 0.6 ? 34 : w / h < 0.8 ? 28 : 21;   // long lens; phones open up so the whole lamp fits
+  const lift = 0;
+  camera.setViewOffset(w, h, 0, lift, w, h);
+  camera.updateProjectionMatrix();
+}
+addEventListener('resize', resize); resize();
+
+/* ---------- audio ---------- */
+let AC = null;
+function audio() { if (!AC) { try { AC = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) {} } if (AC && AC.state === 'suspended') AC.resume(); return AC; }
+function click(vol, freq, delay = 0) {
+  const a = AC; if (!a) return;
+  const len = 0.035, buf = a.createBuffer(1, Math.floor(a.sampleRate * len), a.sampleRate), d = buf.getChannelData(0);
+  for (let i = 0; i < d.length; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / d.length, 7);
+  const src = a.createBufferSource(); src.buffer = buf;
+  const bp = a.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = freq; bp.Q.value = 3.5;
+  const g = a.createGain(); g.gain.value = vol;
+  src.connect(bp).connect(g).connect(a.destination); src.start(a.currentTime + delay);
+}
+
+/* ---------- controls ---------- */
+const DETENTS = [0.02, 0.25, 0.5, 0.75, 1];
+function setOn(v) {
+  if (S.on === v) return; S.on = v;
+  if (v) { click(0.16, 1400); click(0.08, 2800, 0.02); } else { click(0.28, 650); click(0.12, 1300, 0.03); shiver(0.004); }   // the cutoff clunk is deeper
+  updateAria();
+}
+const bFromT = t => 0.02 + 0.98 * (t - GATE) / (1 - GATE);
+const tFromB = b => GATE + (1 - GATE) * (b - 0.02) / 0.98;
+// the gate: between cutoff and idle the lever is never 'in between' - it falls one way or the other
+function setT(t) {
+  t = clamp(t, 0, 1);
+  if (t < GATE) {
+    const goOff = S.on ? t < GATE * 0.4 : t < GATE * 0.7;
+    if (goOff) { S.t = 0; setOn(false); }
+    else { setOn(true); setB(0.02); S.t = GATE; }
+  } else { setOn(true); setB(snap(bFromT(t))); S.t = tFromB(S.b); }
+}
+let lastTick = Math.round(S.b * 20), lastDet = DETENTS.indexOf(S.b);
+function setB(v) {
+  S.b = clamp(v, 0.02, 1);
+  const t = Math.round(S.b * 20), det = DETENTS.findIndex(d => Math.abs(S.b - d) < 0.006);
+  if (det >= 0 && det !== lastDet) { click(0.11, 1300); click(0.05, 2600, 0.012); shiver(0.0016); lastDet = det; }
+  else if (t !== lastTick) click(0.03, 3600);
+  if (det < 0) lastDet = -1;
+  lastTick = t; updateAria();
+}
+function updateAria() {
+  canvas.setAttribute('aria-valuenow', S.on ? Math.round(S.b * 100) : 0);
+  canvas.setAttribute('aria-valuetext', S.on ? Math.round(S.b * 100) + ' percent' : 'off');
+}
+let hintHidden = false;
+function hideHint() { if (!hintHidden) { hintHidden = true; hint.style.opacity = 0; } }
+const snap = b => { for (const d of DETENTS) if (Math.abs(b - d) < 0.03) return d; return b; };
+S.t = GATE + (1 - GATE) * (S.b - 0.02) / 0.98;
+
+
+/* pointer: lever / switch / strands; empty space turns the view */
+const ray = new THREE.Raycaster(), ndc = new THREE.Vector2();
+const planeLever = new THREE.Plane(new THREE.Vector3(0, 0, 1), -HZ);
+const planeRow = new THREE.Plane(new THREE.Vector3(0, 0, 1), -ROWZ);
+const tmp = new THREE.Vector3();
+function aim(e) { const r = canvas.getBoundingClientRect(); ndc.set((e.clientX - r.left) / r.width * 2 - 1, -(e.clientY - r.top) / r.height * 2 + 1); ray.setFromCamera(ndc, camera); }
+const hits = obj => ray.intersectObject(obj, true).length > 0;
+function leverAngleAt() {
+  if (!ray.ray.intersectPlane(planeLever, tmp)) return null;
+  const px = lamp.position.x + HX, py = PAD_TOP + PIVOT_Y;
+  return Math.atan2(-(tmp.x - px), tmp.y - py);
+}
+let drag = null, controls;
+const ptr = { x: 0, y: 0, vx: 0, vy: 0, has: false, moved: false };
+canvas.addEventListener('pointerdown', e => {
+  audio(); hideHint(); aim(e);
+  const kb = keyBtns.find(b => hits(b.g));
+  if (kb) { S.light = kb.k; click(0.1, 1900); click(0.05, 3400, 0.015); drag = { type: 'key' }; controls.enabled = false; }
+  else if (hits(lever)) { const a = leverAngleAt(); drag = { type: 'lever', off: (a ?? S.levA) - S.levA }; controls.enabled = false; canvas.style.cursor = 'grabbing'; canvas.setPointerCapture(e.pointerId); }
+});
+canvas.addEventListener('pointermove', e => {
+  aim(e);
+  if (drag && drag.type === 'lever') {
+    const a = leverAngleAt(); if (a != null) setT((a - drag.off + LEV_A) / (2 * LEV_A));
+    return;
+  }
+  if (ray.ray.intersectPlane(planeRow, tmp)) {
+    if (ptr.has) { ptr.vx = tmp.x - ptr.x; ptr.vy = tmp.y - ptr.y; }
+    ptr.x = tmp.x; ptr.y = tmp.y; ptr.has = true; ptr.moved = true;
+  }
+  if (!drag) canvas.style.cursor = keyBtns.some(b => hits(b.g)) ? 'pointer' : hits(lever) ? 'grab' : 'default';
+});
+const endDrag = () => { if (drag && drag.type === 'lever') canvas.style.cursor = 'grab'; drag = null; controls.enabled = true; };
+canvas.addEventListener('pointerup', endDrag);
+canvas.addEventListener('pointercancel', endDrag);
+canvas.addEventListener('pointerleave', () => { ptr.has = false; });
+canvas.addEventListener('wheel', e => { e.preventDefault(); audio(); hideHint(); setT((S.on ? S.t : 0) + clamp(e.deltaY, -60, 60) * 0.0012); }, { passive: false });
+canvas.addEventListener('keydown', e => {
+  const k = e.key;
+  if (k === 'ArrowUp' || k === 'ArrowRight') { audio(); setT(S.on ? S.t + 0.05 : GATE); e.preventDefault(); }
+  else if (k === 'ArrowDown' || k === 'ArrowLeft') { audio(); setT(S.on && S.t <= GATE + 0.001 ? 0 : S.t - 0.05); e.preventDefault(); }
+  else if (k === ' ' || k === 'Enter') { audio(); if (S.on) setT(0); else setT(tFromB(S.b)); e.preventDefault(); }
+  hideHint();
+});
+controls = new OrbitControls(camera, canvas);          // registered after ours, so the lever wins
+controls.target.copy(TARGET);
+Object.assign(controls, { enableZoom: false, enablePan: false, enableDamping: true, dampingFactor: 0.06, rotateSpeed: 0.45,
+  minAzimuthAngle: -0.95, maxAzimuthAngle: 0.45, minPolarAngle: 0.9, maxPolarAngle: 1.5 });
+controls.update();
+
+/* ---------- strand physics ---------- */
+function constrain(p, q, rest, k, pinP) {
+  const dx = q.x - p.x, dy = q.y - p.y, d = Math.hypot(dx, dy) || 1e-6, diff = (d - rest) / d * k;
+  if (pinP) { q.x -= dx * diff; q.y -= dy * diff; }
+  else { p.x += dx * diff * 0.5; p.y += dy * diff * 0.5; q.x -= dx * diff * 0.5; q.y -= dy * diff * 0.5; }
+}
+function step(dt, E) {
+  strands.forEach((s, si) => {
+    const ax = anchorX(si), P = s.pts;
+    P[0].x = P[0].px = ax; P[0].y = P[0].py = ANCHOR_Y;
+    for (let i = 1; i < NPTS; i++) {
+      const p = P[i], fr = i / (NPTS - 1);
+      let vx = (p.x - p.px) * 0.99, vy = (p.y - p.py) * 0.99;
+      const v = Math.hypot(vx, vy); if (v > 0.06) { vx *= 0.06 / v; vy *= 0.06 / v; }
+      const air = Math.sin(S.time * 0.7 + si * 1.7 + i * 0.22) * 0.06 * E * fr;
+      p.px = p.x; p.py = p.y; p.x += vx + air * dt * dt; p.y += vy - G * dt * dt;
+    }
+    for (let it = 0; it < 12; it++) {
+      const r = P[1]; r.x += (ax - r.x) * 0.6; r.y += (ANCHOR_Y - s.seg - r.y) * 0.6;
+      for (let i = 0; i < NPTS - 1; i++) constrain(P[i], P[i + 1], s.seg, 1, i === 0);
+      for (let i = 0; i < NPTS - 2; i++) constrain(P[i], P[i + 2], s.seg * 2, lerp(0.96, 0.5, i / (NPTS - 3)), i === 0);
+      for (let i = 1; i < NPTS; i++) { const p = P[i], q = P[i - 1];
+        if (p.y > q.y - s.seg * 0.25) p.y = q.y - s.seg * 0.25; if (p.y > ANCHOR_Y - 0.01) p.y = ANCHOR_Y - 0.01; }
+    }
+  });
+}
+function shiver(k) { strands.forEach((s, i) => s.pts.forEach((p, j) => { p.px -= k * (0.8 + 0.4 * ((i * 37) % 10) / 10) * (j / NPTS); })); }
+function brush() {
+  if (!ptr.has || !ptr.moved || drag) { ptr.moved = false; return; }
+  ptr.moved = false;
+  const R = 0.12, vx = clamp(ptr.vx, -0.15, 0.15), vy = clamp(ptr.vy, -0.15, 0.15);
+  for (const s of strands) for (let i = 2; i < NPTS; i++) {
+    const p = s.pts[i], dx = p.x - ptr.x, dy = p.y - ptr.y, d = Math.hypot(dx, dy);
+    if (d < R && d > 1e-4) { const f = 1 - d / R; p.x += dx / d * (R - d) * 0.12; p.px -= vx * 0.11 * f; p.py -= vy * 0.04 * f; }
+  }
+}
+
+/* ---------- strand meshes ---------- */
+const litAt = (p, s) => clamp((p * 1.25 - s) / 0.25, 0, 1);
+const strandP = s => clamp((S.T - s.delay) / 1.1, 0, 1);
+const FIBRE = new THREE.Color(0.075, 0.064, 0.055);
+const cA = new THREE.Color(), cB = new THREE.Color();
+function updateStrands(col, amb) {
+  const lv = 0.12 + 0.88 * Math.pow(S.lvl, 0.8);
+  for (const s of strands) {
+    const curve = new THREE.CatmullRomCurve3(s.pts.map(p => new THREE.Vector3(p.x, p.y, ROWZ)));
+    const geo = new THREE.TubeGeometry(curve, SEGS, R_STRAND, RAD, false);
+    const n = geo.attributes.position.count, cols = new Float32Array(n * 3), p = strandP(s);
+    for (let i = 0; i <= SEGS; i++) {
+      const sk = i / SEGS, lit = S.lvl > 0 ? litAt(p, sk) * lv : 0;
+      cA.copy(FIBRE).multiplyScalar(amb);
+      cB.copy(col).multiplyScalar(0.7 + 0.95 * lit);
+      cA.lerp(cB, Math.min(1, lit * 1.6));
+      for (let j = 0; j <= RAD; j++) { const k = (i * (RAD + 1) + j) * 3; cols[k] = cA.r; cols[k + 1] = cA.g; cols[k + 2] = cA.b; }
+    }
+    geo.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+    s.mesh.geometry.dispose(); s.mesh.geometry = geo;
+    const t = s.pts[NPTS - 1]; s.tip.position.set(t.x, t.y, ROWZ);
+    s.tip.material.color.copy(cA).multiplyScalar(1.25);
+  }
+}
+
+/* ---------- decals ---------- */
+let decalKey = '';
+function drawDecals(colRGB) {
+  const k = `${S.on}|${Math.round(S.b * 100)}|${S.light}|${colRGB.map(v => v | 0).join(',')}`;
+  if (k === decalKey) return; decalKey = k;
+  const g = scaleCv.getContext('2d'), L = litCv.getContext('2d'), W = 512, H = 440;
+  g.clearRect(0, 0, W, H); L.clearRect(0, 0, W, H);
+  const cx = W / 2, cy = H - HRECT / 0.43 * H, R = HR / 0.5 * W;
+  const ink = 'rgba(225,216,205,';                                   // quiet light engraving
+  const ang = t => -LEV_A + 2 * LEV_A * (1 - t) - Math.PI / 2;          // forward (left) = more light
+  const tick = (ctx, a, r0, r1, w) => { ctx.lineWidth = w; ctx.lineCap = 'round'; ctx.beginPath();
+    ctx.moveTo(cx + Math.cos(a) * r0, cy + Math.sin(a) * r0); ctx.lineTo(cx + Math.cos(a) * r1, cy + Math.sin(a) * r1); ctx.stroke(); };
+  // nine marks: every 12.5%, majors at idle / 25 / 50 / 75 / max
+  for (let i = 0; i <= 8; i++) {
+    const f = i / 8, a = ang(GATE + (1 - GATE) * f), major = i % 2 === 0;
+    const r0 = R - (major ? 122 : 100), r1 = R - 56;
+    g.strokeStyle = ink + (major ? '.34)' : '.2)'); tick(g, a, r0, r1, major ? 6 : 4);
+    if (S.on && 0.02 + 0.98 * f <= S.b + 0.001) { L.strokeStyle = css(colRGB.map(v => v | 0)); L.globalAlpha = 0.85; tick(L, a, r0, r1, major ? 5 : 3.5); }
+  }
+  // cutoff mark: engraved when on, lit red only when cut off
+  const ao = ang(0);
+  g.strokeStyle = 'rgba(190,70,55,.45)'; tick(g, ao, R - 122, R - 56, 6);
+  if (!S.on) { L.globalAlpha = 0.9; L.strokeStyle = 'rgb(235,70,50)'; tick(L, ao, R - 122, R - 56, 5); }
+  L.globalAlpha = 1;
+  g.font = '800 30px ui-sans-serif,system-ui,sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  const ly = cy - 44;
+  g.fillStyle = ink + '.5)'; g.fillText('MAX', cx - 108, ly); g.fillText('IDLE', cx + 54, ly);
+  g.fillStyle = S.on ? 'rgba(200,80,65,.55)' : 'rgba(0,0,0,0)'; g.fillText('OFF', cx + 146, ly);
+  if (!S.on) { L.font = g.font; L.textAlign = 'center'; L.textBaseline = 'middle'; L.fillStyle = 'rgba(240,80,60,.9)'; L.fillText('OFF', cx + 146, ly); }
+  scaleTex.needsUpdate = true; litTex.needsUpdate = true;
+  // display: big percentage, ON/OFF status, segmented level bar
+  const s = scrCv.getContext('2d'), c = css(colRGB.map(v => v | 0)), cB = css(colRGB.map(v => Math.min(255, v + 30) | 0));
+  s.fillStyle = '#060505'; s.fillRect(0, 0, 512, 224);
+  const grd = s.createLinearGradient(0, 0, 0, 224); grd.addColorStop(0, 'rgba(255,255,255,.06)'); grd.addColorStop(0.5, 'rgba(255,255,255,0)');
+  s.fillStyle = grd; s.fillRect(0, 0, 512, 224);
+  s.textBaseline = 'middle';
+  s.font = '600 112px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace'; s.textAlign = 'left';
+  if (S.on) { s.fillStyle = cB; s.shadowColor = c; s.shadowBlur = 22; s.fillText(String(Math.round(S.b * 100)).padStart(3, ' ') + '%', 26, 92); }
+  else { s.fillStyle = 'rgba(255,255,255,.08)'; s.shadowBlur = 0; s.fillText('---%', 26, 92); }
+  s.shadowBlur = 0;
+  // status pill
+  s.font = '700 30px ui-sans-serif,system-ui,sans-serif'; s.textAlign = 'center';
+  s.strokeStyle = S.on ? c : 'rgba(255,120,90,.55)'; s.lineWidth = 3;
+  s.beginPath(); s.roundRect(352, 64, 136, 52, 26); s.stroke();
+  s.fillStyle = S.on ? c : 'rgba(255,120,90,.8)'; if (S.on) { s.shadowColor = c; s.shadowBlur = 12; }
+  s.font = '700 26px ui-sans-serif,system-ui,sans-serif'; s.fillText(S.on ? LIGHTS[S.light].name.toUpperCase() : 'CUTOFF', 420, 91); s.shadowBlur = 0;
+  // level bar
+  for (let i = 0; i < 20; i++) {
+    const lit = S.on && (i + 1) / 20 <= S.b + 0.025;
+    s.fillStyle = lit ? c : 'rgba(255,255,255,.07)';
+    if (lit) { s.shadowColor = c; s.shadowBlur = 8; } else s.shadowBlur = 0;
+    s.fillRect(28 + i * 23, 172, 17, 24);
+  }
+  s.shadowBlur = 0;
+  scrTex.needsUpdate = true;
+}
+
+/* ---------- loop ---------- */
+const tmpC = new THREE.Color();
+let last = performance.now(), acc = 0, first = true;
+S.levA = -LEV_A + 2 * LEV_A * S.t;
+const H_STEP = 1 / 120, TMAX = 1.4;
+function frame(now) {
+  const dt = Math.min(0.05, (now - last) / 1000); last = now; S.time += dt;
+  S.lvl += (S.b - S.lvl) * (1 - Math.exp(-dt * 9));
+  S.T = clamp(S.T + (S.on ? 1 : -1.25) * dt * (TMAX / 0.8), 0, TMAX);
+  const k = 1 - Math.exp(-dt * 7);
+  ['lo', 'hi'].forEach(key => PAL[key] = PAL[key].map((v, i) => lerp(v, LIGHTS[S.light][key][i], k)));
+
+  const avgP = strands.reduce((t, s) => t + strandP(s), 0) / strands.length;
+  const E = S.lvl * avgP, colRGB = lightRGB(S.lvl), col = toColor(colRGB);
+  // the whole room follows the lamp: dark when it's low, filled with its light when it's high
+  // eased curve: even steps through the middle, a soft (not glaring) top, and a lamp that never vanishes
+  const Ep = Math.pow(E, 0.6), amb = 0.45 + 0.55 * Ep;
+  key.intensity = 0.45 + 0.6 * Ep; rim.intensity = 0.7 + 0.35 * Ep;   // black needs a strong rim to keep its outline
+  hemi.intensity = 0.3 + 0.2 * Ep; hemi.color.setRGB(1, 1, 1).lerp(col, 0.35);
+  envMats.forEach(m => m.envMapIntensity = (m === steel || m === chrome ? 0.85 + 0.25 * Ep : 0.5 + 0.15 * Ep));   // matte black keeps its edges even when cut off
+  roomMats.forEach(m => m.envMapIntensity = 0.3 + 0.2 * Ep);
+  strandLights.forEach(l => { l.color.copy(col); l.intensity = 1.7 * E; });
+  pool.color.copy(col); pool.intensity = 1.1 * E;
+  wallGlow.color.copy(col); wallGlow.intensity = 3.8 * E;
+  BG.copy(BG_DARK).lerp(BG_LIT, Ep).lerp(tmpC.copy(col).multiplyScalar(0.35), 0.06 * Ep);
+  scene.fog.color.copy(BG);
+  glowStrip.material.color.copy(col).multiplyScalar(0.4 + 0.6 * E); glowStrip.material.opacity = E > 0.01 ? 0.9 : 0;
+
+  brush();
+  acc += dt;
+  while (acc >= H_STEP) {
+    // springs run on the fixed step so they stay stable on slow frames
+    const target = -LEV_A + 2 * LEV_A * (S.on ? S.t : 0);            // forward = toward the light
+    S.levV += ((target - S.levA) * 900 - S.levV * 44) * H_STEP; S.levA = clamp(S.levA + S.levV * H_STEP, -0.9, 0.9);
+    step(H_STEP, E); acc -= H_STEP;
+  }
+  lever.rotation.z = S.levA;
+  keyBtns.forEach(b => {                                               // active key glows and sits pressed in
+    const on = b.k === S.light, ty = on ? 0.022 : 0.032;
+    b.y += (ty - b.y) * Math.min(1, dt * 18); b.lens.position.y = b.y;
+    b.mat.emissiveIntensity = lerp(b.mat.emissiveIntensity, on ? (S.on ? 2.4 : 0.9) : 0.18, Math.min(1, dt * 10));
+  });
+  updateStrands(col, amb);
+  drawDecals(colRGB);
+  controls.update();
+  renderFrame();
+  if (first) { first = false; document.getElementById('load').style.opacity = 0; }
+  requestAnimationFrame(frame);
+}
+updateAria();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
