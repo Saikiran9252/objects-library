@@ -10,12 +10,7 @@ Designed and built by [Saikiran](https://github.com/Saikiran9252).
 | | Name | What it is |
 |---|---|---|
 | [<img src="calendar-wheel/preview.png" width="240" alt="Calendar Wheel preview">](calendar-wheel) | [Calendar Wheel](calendar-wheel) | A date picker built like a paper volvelle. Drag the rings; the weekday works itself out. |
-
-## Concepts
-
-| | Name | What it is |
-|---|---|---|
-| [<img src="thrust-lamp/preview.png" width="240" alt="Thrust Lamp preview">](thrust-lamp) | [Thrust Lamp](thrust-lamp) | A bedside lamp dimmed with a cockpit-style throttle. A physical product concept, in 3D. |
+| [<img src="thrust-lamp/preview.png" width="240" alt="Thrust Lamp preview">](thrust-lamp) | [Thrust Lamp](thrust-lamp) | A bedside lamp dimmed with a cockpit-style throttle, in 3D. |
 
 ## Using a piece
 
